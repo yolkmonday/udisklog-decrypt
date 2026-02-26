@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>U-Disk Log Decoder</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { font-family: 'Segoe UI', system-ui, sans-serif; background: #f0f2f5; min-height: 100vh; }
+    .container { max-width: 1000px; margin: 0 auto; padding: 20px; }
+    h1 { color: #1a1a2e; margin-bottom: 8px; }
+    .subtitle { color: #666; margin-bottom: 24px; }
+    .card { background: #fff; border-radius: 12px; padding: 24px; box-shadow: 0 2px 8px rgba(0,0,0,0.08); margin-bottom: 20px; }
+    .upload-zone { border: 2px dashed #ccc; border-radius: 8px; padding: 40px; text-align: center; cursor: pointer; transition: all 0.2s; }
+    .upload-zone:hover, .upload-zone.dragover { border-color: #2F5496; background: #f8faff; }
+    .upload-zone input { display: none; }
+    .btn { background: #2F5496; color: #fff; border: none; padding: 12px 24px; border-radius: 8px; cursor: pointer; font-size: 14px; }
+    .btn:hover { background: #1e3a6e; }
+    .info { background: #e8f0fe; border-radius: 8px; padding: 16px; margin-bottom: 16px; }
+    .info span { font-weight: 600; color: #2F5496; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th { background: #2F5496; color: #fff; padding: 10px 12px; text-align: left; position: sticky; top: 0; }
+    td { padding: 8px 12px; border-bottom: 1px solid #eee; }
+    tr:nth-child(even) { background: #f8faff; }
+    tr:hover { background: #e8f0fe; }
+    .badge { display: inline-block; padding: 2px 8px; border-radius: 4px; font-size: 11px; font-weight: 600; }
+    .badge-in { background: #d4edda; color: #155724; }
+    .badge-out { background: #f8d7da; color: #721c24; }
+    .table-wrap { max-height: 500px; overflow-y: auto; border-radius: 8px; border: 1px solid #eee; }
+    .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 16px; }
+    .stat { text-align: center; padding: 12px; background: #f8faff; border-radius: 8px; }
+    .stat-num { font-size: 24px; font-weight: 700; color: #2F5496; }
+    .stat-label { font-size: 12px; color: #666; }
+    .encoding-info { background: #fff3cd; border-radius: 8px; padding: 12px 16px; margin-bottom: 16px; font-size: 13px; }
+    #result { display: none; }
+    .download-btns { display: flex; gap: 8px; margin-top: 12px; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>🔓 U-Disk Log Decoder</h1>
+    <p class="subtitle">Decode file log absensi fingerprint (udisklog) yang ter-enkripsi XOR 0xF7</p>
+    
+    <div class="card">
+      <div class="encoding-info">
+        ⚡ <strong>Encoding:</strong> Setiap byte di-XOR dengan <code>0xF7</code>, lalu byte kontrol (&lt;0x20) ditambah <code>0x20</code>. 
+        Separator field: <code>)</code> | Separator record: <code>-*</code>
+      </div>
+      <div class="upload-zone" id="dropZone" onclick="document.getElementById('fileInput').click()">
+        <p style="font-size:32px;margin-bottom:12px">📁</p>
+        <p><strong>Klik atau drag file .txt/.dat di sini</strong></p>
+        <p style="color:#999;font-size:13px;margin-top:8px">File udisklog dari mesin absensi — decode 100% di browser, tidak ada data yang dikirim ke server</p>
+        <input type="file" id="fileInput" accept=".txt,.dat,.log">
+      </div>
+      <div class="download-btns">
+        <button class="btn" id="downloadCsv" style="display:none" onclick="downloadCSV()">⬇️ Download CSV</button>
+        <button class="btn" id="downloadJson" style="display:none" onclick="downloadJSON()">⬇️ Download JSON</button>
+      </div>
+    </div>
+
+    <div id="result">
+      <div class="card">
+        <div class="info" id="headerInfo"></div>
+        <div class="stats" id="stats"></div>
+      </div>
+      <div class="card">
+        <div class="table-wrap">
+          <table>
+            <thead><tr>
+              <th>No</th><th>Machine</th><th>User ID</th><th>Nama</th><th>IO Mode</th><th>Tanggal & Waktu</th>
+            </tr></thead>
+            <tbody id="tableBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let currentData = null;
+
+    // ===== DECODER (runs entirely in browser) =====
+    function decodeUdiskLog(buffer) {
+      const bytes = new Uint8Array(buffer);
+      const decoded = new Uint8Array(bytes.length);
+      for (let i = 0; i < bytes.length; i++) {
+        let x = bytes[i] ^ 0xF7;
+        if (x < 0x20) x += 0x20;
+        decoded[i] = x;
+      }
+
+      const text = new TextDecoder('ascii').decode(decoded);
+      const parts = text.split('-*');
+      if (parts.length < 3) throw new Error('Format udisklog tidak valid');
+
+      const hf = parts[0].split(')');
+      const extractVal = (s) => { if (!s) return ''; const i = s.indexOf('='); return i >= 0 ? s.substring(i+1) : s; };
+      const header = { version: extractVal(hf[1]), date: extractVal(hf[2]), firmware: extractVal(hf[3]) };
+
+      const records = [];
+      for (let i = 2; i < parts.length; i++) {
+        const rec = parts[i].trim();
+        if (!rec) continue;
+        const f = rec.split(')');
+        if (f.length < 7) continue;
+        const iomd = f[5].trim();
+        records.push({
+          no: parseInt(f[0].trim(), 10),
+          machine: parseInt(f[1].trim(), 10),
+          userId: parseInt(f[2].trim(), 10),
+          name: f[3].trim(),
+          mode: parseInt(f[4].trim(), 10),
+          ioMode: iomd,
+          ioModeLabel: iomd === '001' ? 'Check In' : iomd === '003' ? 'Check Out' : iomd,
+          datetime: f[6].trim().replace(/\s+/g, ' ')
+        });
+      }
+
+      return { header, records, totalRecords: records.length };
+    }
+
+    // ===== UI =====
+    const dropZone = document.getElementById('dropZone');
+    const fileInput = document.getElementById('fileInput');
+
+    ['dragenter','dragover'].forEach(e => dropZone.addEventListener(e, ev => { ev.preventDefault(); dropZone.classList.add('dragover'); }));
+    ['dragleave','drop'].forEach(e => dropZone.addEventListener(e, ev => { ev.preventDefault(); dropZone.classList.remove('dragover'); }));
+    dropZone.addEventListener('drop', ev => { if (ev.dataTransfer.files.length) processFile(ev.dataTransfer.files[0]); });
+    fileInput.addEventListener('change', () => { if (fileInput.files.length) processFile(fileInput.files[0]); });
+
+    async function processFile(file) {
+      dropZone.innerHTML = '<p>⏳ Decoding...</p>';
+      try {
+        const buffer = await file.arrayBuffer();
+        const data = decodeUdiskLog(buffer);
+        currentData = data;
+        renderResult(data);
+      } catch (err) {
+        dropZone.innerHTML = '<p style="color:red">❌ Error: ' + err.message + '</p>';
+      }
+    }
+
+    function renderResult(data) {
+      dropZone.innerHTML = '<p style="color:green">✅ Berhasil decode! Klik untuk upload file lain.</p><input type="file" id="fileInput2" accept=".txt,.dat,.log" style="display:none">';
+      dropZone.onclick = () => document.getElementById('fileInput2').click();
+      document.getElementById('fileInput2').addEventListener('change', function() { if (this.files.length) processFile(this.files[0]); });
+
+      const h = data.header;
+      document.getElementById('headerInfo').innerHTML = 
+        '<span>Version:</span> ' + h.version + ' &nbsp;|&nbsp; <span>Date:</span> ' + h.date + ' &nbsp;|&nbsp; <span>Firmware:</span> ' + h.firmware;
+
+      const uniqueUsers = [...new Set(data.records.map(r => r.name))];
+      const checkIns = data.records.filter(r => r.ioModeLabel === 'Check In').length;
+      const checkOuts = data.records.filter(r => r.ioModeLabel === 'Check Out').length;
+
+      document.getElementById('stats').innerHTML = 
+        '<div class="stat"><div class="stat-num">' + data.totalRecords + '</div><div class="stat-label">Total Records</div></div>' +
+        '<div class="stat"><div class="stat-num">' + uniqueUsers.length + '</div><div class="stat-label">Users</div></div>' +
+        '<div class="stat"><div class="stat-num">' + checkIns + '</div><div class="stat-label">Check In</div></div>' +
+        '<div class="stat"><div class="stat-num">' + checkOuts + '</div><div class="stat-label">Check Out</div></div>';
+
+      document.getElementById('tableBody').innerHTML = data.records.map(r => 
+        '<tr><td>' + r.no + '</td><td>' + r.machine + '</td><td>' + r.userId + '</td><td>' + r.name + 
+        '</td><td><span class="badge ' + (r.ioModeLabel === 'Check In' ? 'badge-in' : 'badge-out') + '">' + r.ioModeLabel + 
+        '</span></td><td>' + r.datetime + '</td></tr>'
+      ).join('');
+
+      document.getElementById('result').style.display = 'block';
+      document.getElementById('downloadCsv').style.display = 'inline-block';
+      document.getElementById('downloadJson').style.display = 'inline-block';
+    }
+
+    function downloadCSV() {
+      if (!currentData) return;
+      let csv = 'No,Machine,User ID,Name,IO Mode,DateTime\n';
+      csv += currentData.records.map(r => 
+        [r.no, r.machine, r.userId, '"'+r.name+'"', r.ioModeLabel, r.datetime].join(',')
+      ).join('\n');
+      download(csv, 'udisklog_decoded.csv', 'text/csv');
+    }
+
+    function downloadJSON() {
+      if (!currentData) return;
+      download(JSON.stringify(currentData, null, 2), 'udisklog_decoded.json', 'application/json');
+    }
+
+    function download(content, filename, type) {
+      const blob = new Blob([content], { type });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = filename;
+      a.click();
+    }
+  </script>
+</body>
+</html>
